@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ytascii - play any YouTube video as ASCII art in your terminal.
+"""yt-ascii - play any YouTube video as ASCII art in your terminal.
 
 Every video you play is saved to a local library together with a browser player:
     ~/.local/share/ytascii/<video_id>/
@@ -8,11 +8,19 @@ Every video you play is saved to a local library together with a browser player:
         index.html     ASCII player you can open in a browser
         player.js      player logic
         frames.js      pre-rendered ASCII frames
+
+Keys while playing:
+    q / Esc / Ctrl-C   quit
+    m                  cycle render mode (pixels, ascii, mono)
+    + / -              brightness
+    s                  show / hide the status bar
 """
 import argparse
+import html
 import json
 import os
 import re
+import select
 import shutil
 import subprocess
 import sys
@@ -25,8 +33,53 @@ from yt_dlp import YoutubeDL
 from yt_dlp.utils import DownloadError
 
 RAMP = np.array(list(" .:-=+*#%@"))
+MODES = ["pixels", "ascii", "mono"]
 DATA_DIR = Path(os.environ.get("YTASCII_HOME", Path.home() / ".local/share/ytascii"))
-HERE = Path(__file__).resolve().parent
+
+PLAYER_JS = """(function () {
+  var pre = document.getElementById("screen");
+  var video = document.getElementById("v");
+  var last = -1;
+
+  function tick() {
+    var i = Math.min(Math.floor(video.currentTime * window.FPS), window.FRAMES.length - 1);
+    if (i !== last && i >= 0) {
+      pre.textContent = window.FRAMES[i];
+      last = i;
+    }
+    requestAnimationFrame(tick);
+  }
+
+  pre.textContent = window.FRAMES[0] || "";
+  requestAnimationFrame(tick);
+})();
+"""
+
+INDEX_HTML = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{TITLE}} - yt-ascii</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; background: #0b0b0b; color: #d8d8d8; font-family: system-ui, sans-serif;
+         display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 16px; }
+  h1 { font-size: 1rem; font-weight: 500; margin: 0; }
+  #screen { margin: 0; font: 8px/8px ui-monospace, "DejaVu Sans Mono", monospace;
+            color: #e6e6e6; white-space: pre; letter-spacing: 0; }
+  video { width: min(100%, 640px); border-radius: 6px; }
+</style>
+</head>
+<body>
+  <h1>{{TITLE}}</h1>
+  <pre id="screen"></pre>
+  <video id="v" src="{{VIDEO}}" controls></video>
+  <script src="frames.js"></script>
+  <script src="player.js"></script>
+</body>
+</html>
+"""
 
 
 class _SilentLogger:
@@ -98,14 +151,27 @@ def video_file(vdir: Path) -> Path:
     return next(p for p in vdir.glob("video.*") if p.suffix != ".part")
 
 
-def ascii_lines(frame, cols: int, rows: int):
+def mono_lines(frame, cols: int, rows: int):
     gray = cv2.cvtColor(cv2.resize(frame, (cols, rows), interpolation=cv2.INTER_AREA),
                         cv2.COLOR_BGR2GRAY)
     idx = (gray.astype(np.uint16) * (len(RAMP) - 1) // 255).astype(np.uint8)
     return ["".join(r) for r in RAMP[idx]]
 
 
-def color_lines(frame, cols: int, rows: int):
+def ascii_lines(frame, cols: int, rows: int):
+    """Coloured characters: the character encodes brightness, the colour comes from the pixel."""
+    img = cv2.resize(frame, (cols, rows), interpolation=cv2.INTER_AREA)
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    idx = (gray.astype(np.uint16) * (len(RAMP) - 1) // 255).astype(np.uint8)
+    out = []
+    for y in range(rows):
+        chars = RAMP[idx[y]]
+        parts = [f"\x1b[38;2;{p[2]};{p[1]};{p[0]}m{c}" for p, c in zip(img[y].tolist(), chars)]
+        out.append("".join(parts) + "\x1b[0m")
+    return out
+
+
+def pixel_lines(frame, cols: int, rows: int):
     """Half-block mode (▀): top pixel = foreground, bottom pixel = background (truecolor)."""
     img = cv2.resize(frame, (cols, rows * 2), interpolation=cv2.INTER_AREA)
     out = []
@@ -119,18 +185,22 @@ def color_lines(frame, cols: int, rows: int):
     return out
 
 
-def fit(cap_w: int, cap_h: int, cols_opt, mode: str):
+RENDERERS = {"pixels": pixel_lines, "ascii": ascii_lines, "mono": mono_lines}
+
+
+def fit(cap_w: int, cap_h: int, cols_opt, mode: str, reserve: int = 0):
     """Computes the output size in terminal cells.
 
     mode:
       cover   - fill the whole terminal, cropping the overflow from the center (default)
       stretch - fill the whole terminal, stretching the image (no crop, distorted)
       contain - keep the aspect ratio, leaving empty borders if needed
+    reserve is the number of rows kept free at the bottom (for the status bar).
     A terminal cell is about 1:2, so one row counts as two pixels of height.
     """
     term = shutil.get_terminal_size((100, 30))
     cols = cols_opt or term.columns
-    rows = term.lines
+    rows = term.lines - reserve
     if mode == "contain":
         r = int(cols * cap_h / cap_w / 2)
         if r > rows:
@@ -152,13 +222,70 @@ def crop_to(frame, aspect: float):
     return frame[y:y + nh]
 
 
-def play(path: Path, color: bool, cols_opt, audio: bool, mode: str = "cover"):
+class Keys:
+    """Non-blocking single-key input (Unix and Windows). Does nothing if stdin is not a terminal."""
+
+    def __init__(self):
+        self.active = sys.stdin.isatty()
+        self.old = None
+
+    def __enter__(self):
+        if self.active and os.name != "nt":
+            import termios
+            import tty
+            self.fd = sys.stdin.fileno()
+            self.old = termios.tcgetattr(self.fd)
+            tty.setcbreak(self.fd)
+        return self
+
+    def __exit__(self, *exc):
+        if self.old is not None:
+            import termios
+            termios.tcsetattr(self.fd, termios.TCSADRAIN, self.old)
+
+    def poll(self):
+        if not self.active:
+            return []
+        if os.name == "nt":
+            import msvcrt
+            keys = []
+            while msvcrt.kbhit():
+                ch = msvcrt.getwch()
+                if ch in ("\x00", "\xe0"):
+                    msvcrt.getwch()
+                    continue
+                keys.append(ch)
+            return keys
+        keys = []
+        while select.select([sys.stdin], [], [], 0)[0]:
+            data = os.read(self.fd, 64)
+            if not data:
+                break
+            if data == b"\x1b":
+                keys.append("\x1b")
+            elif not data.startswith(b"\x1b"):
+                keys.extend(data.decode("utf-8", "ignore"))
+        return keys
+
+
+def status_bar(width: int, title: str, mode: str, gain: float, elapsed: float, duration):
+    def clock(s):
+        s = int(s)
+        return f"{s // 60:02d}:{s % 60:02d}"
+    t = clock(elapsed) + (f" / {clock(duration)}" if duration else "")
+    text = (f" {title[:40]} | {mode} | brightness {int(round(gain * 100))}% | {t} | "
+            f"q quit  m mode  +/- bright  s bar ")
+    return text[:width].ljust(width)
+
+
+def play(path: Path, render_mode: str = "pixels", cols_opt=None, audio: bool = True,
+         fit_mode: str = "cover", gain: float = 1.0, title: str = "", duration=None,
+         show_bar: bool = False):
     cap = cv2.VideoCapture(str(path))
     fps = cap.get(cv2.CAP_PROP_FPS) or 24.0
     w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
     h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-    render = color_lines if color else ascii_lines
-    last_dims = None
+    last_state = None
 
     proc = None
     if audio and shutil.which("ffplay"):
@@ -167,34 +294,52 @@ def play(path: Path, color: bool, cols_opt, audio: bool, mode: str = "cover"):
             stdin=subprocess.DEVNULL,
         )
     elif audio:
-        print("ffplay not found, audio disabled.", file=sys.stderr)
+        print("ffplay not found, playing without sound.", file=sys.stderr)
 
     sys.stdout.write("\x1b[?1049h\x1b[?25l\x1b[2J")
     try:
-        start = time.perf_counter()
-        pos = -1
-        while True:
-            target = int((time.perf_counter() - start) * fps)
-            if target <= pos:
-                time.sleep(max(0.0, (pos + 1) / fps - (time.perf_counter() - start)))
-                continue
-            while pos + 1 < target:
-                if not cap.grab():
+        with Keys() as keys:
+            start = time.perf_counter()
+            pos = -1
+            while True:
+                for k in keys.poll():
+                    if k in ("q", "Q", "\x1b", "\x03"):
+                        return
+                    if k in ("m", "M"):
+                        render_mode = MODES[(MODES.index(render_mode) + 1) % len(MODES)]
+                    elif k in ("+", "="):
+                        gain = min(gain * 1.1, 3.0)
+                    elif k in ("-", "_"):
+                        gain = max(gain / 1.1, 0.3)
+                    elif k in ("s", "S"):
+                        show_bar = not show_bar
+                target = int((time.perf_counter() - start) * fps)
+                if target <= pos:
+                    time.sleep(max(0.0, min(0.02, (pos + 1) / fps - (time.perf_counter() - start))))
+                    continue
+                while pos + 1 < target:
+                    if not cap.grab():
+                        return
+                    pos += 1
+                ok, frame = cap.read()
+                if not ok:
                     return
                 pos += 1
-            ok, frame = cap.read()
-            if not ok:
-                return
-            pos += 1
-            cols, rows = fit(w, h, cols_opt, mode)
-            clear = ""
-            if (cols, rows) != last_dims:
-                clear = "\x1b[2J"
-                last_dims = (cols, rows)
-            if mode == "cover":
-                frame = crop_to(frame, cols / (rows * 2))
-            sys.stdout.write("\x1b[H" + clear + "\n".join(render(frame, cols, rows)))
-            sys.stdout.flush()
+                term = shutil.get_terminal_size((100, 30))
+                cols, rows = fit(w, h, cols_opt, fit_mode, 1 if show_bar else 0)
+                state = (cols, rows, show_bar, term.columns, term.lines)
+                clear = "\x1b[2J" if state != last_state else ""
+                last_state = state
+                if gain != 1.0:
+                    frame = cv2.convertScaleAbs(frame, alpha=gain)
+                if fit_mode == "cover":
+                    frame = crop_to(frame, cols / (rows * 2))
+                out = "\x1b[H" + clear + "\n".join(RENDERERS[render_mode](frame, cols, rows))
+                if show_bar:
+                    bar = status_bar(term.columns, title, render_mode, gain, pos / fps, duration)
+                    out += f"\x1b[{term.lines};1H\x1b[7m{bar}\x1b[0m"
+                sys.stdout.write(out)
+                sys.stdout.flush()
     except KeyboardInterrupt:
         pass
     finally:
@@ -221,18 +366,17 @@ def export_html(vdir: Path, cols: int = 100, fps_out: float = 12.0, max_seconds:
         if i >= nxt:
             ok, frame = cap.retrieve()
             if ok:
-                frames.append("\n".join(ascii_lines(frame, cols, rows)))
+                frames.append("\n".join(mono_lines(frame, cols, rows)))
             nxt += step
         i += 1
     cap.release()
     meta = json.loads((vdir / "meta.json").read_text(encoding="utf-8"))
     (vdir / "frames.js").write_text(
         "window.FPS=%s;window.FRAMES=%s;" % (fps_out, json.dumps(frames)), encoding="utf-8")
-    shutil.copy(HERE / "web" / "player.js", vdir / "player.js")
-    html = (HERE / "web" / "index.html").read_text(encoding="utf-8")
-    html = html.replace("{{TITLE}}", meta.get("title") or meta["id"]).replace(
-        "{{VIDEO}}", video_file(vdir).name)
-    (vdir / "index.html").write_text(html, encoding="utf-8")
+    (vdir / "player.js").write_text(PLAYER_JS, encoding="utf-8")
+    page = INDEX_HTML.replace("{{TITLE}}", html.escape(meta.get("title") or meta["id"])).replace(
+        "{{VIDEO}}", html.escape(video_file(vdir).name))
+    (vdir / "index.html").write_text(page, encoding="utf-8")
     return vdir / "index.html"
 
 
@@ -248,10 +392,16 @@ def list_library():
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Play any YouTube video as ASCII art in your terminal.")
-    ap.add_argument("url", nargs="?", help="YouTube URL")
-    ap.add_argument("--color", action="store_true", help="truecolor half-block mode")
-    ap.add_argument("--audio", action="store_true", help="play audio with ffplay")
+    ap = argparse.ArgumentParser(
+        prog="yt-ascii",
+        description="Play any YouTube video as ASCII art in your terminal. "
+                    "Keys: q quit, m render mode, +/- brightness, s status bar.")
+    ap.add_argument("url", nargs="?", help="YouTube URL (omit it to paste one at a prompt)")
+    ap.add_argument("--mode", choices=MODES, default="pixels",
+                    help="pixels: truecolor half blocks (default), ascii: coloured characters, "
+                         "mono: plain characters")
+    ap.add_argument("--brightness", type=float, default=1.0, help="initial brightness gain (default 1.0)")
+    ap.add_argument("--no-audio", action="store_true", help="play without sound")
     ap.add_argument("--cols", type=int, help="width in columns (default: terminal width)")
     ap.add_argument("--fit", choices=["cover", "stretch", "contain"], default="cover",
                     help="cover: fill the screen and crop (default), stretch: distort to fill, "
@@ -261,10 +411,18 @@ def main():
     ap.add_argument("--export-only", action="store_true", help="do not play, only generate the HTML player")
     ap.add_argument("--list", action="store_true", help="list the local library")
     ap.add_argument("--debug", action="store_true", help="show the full traceback on errors")
+    ap.add_argument("--color", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--audio", action="store_true", help=argparse.SUPPRESS)
     a = ap.parse_args()
 
     if a.list:
         return list_library()
+    if not a.url and sys.stdin.isatty():
+        try:
+            a.url = input("Paste a YouTube link: ").strip().strip("'\"")
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return
     if not a.url:
         ap.error("please provide a YouTube URL")
 
@@ -280,7 +438,9 @@ def main():
     if a.export_only:
         print(vdir / "index.html")
         return
-    play(video_file(vdir), a.color, a.cols, a.audio, a.fit)
+    meta = json.loads((vdir / "meta.json").read_text(encoding="utf-8"))
+    play(video_file(vdir), a.mode, a.cols, not a.no_audio, a.fit, a.brightness,
+         meta.get("title") or meta["id"], meta.get("duration"))
     print(f"Local copy: {vdir}")
 
 

@@ -1,0 +1,20 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+build/
+dist/
+
+# Local video library / outputs
+*.mp4
+*.webm
+*.mkv
+frames.js
+
+# Editors / OS
+*.save
+.vscode/
+.idea/
+.DS_Store

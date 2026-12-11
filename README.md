@@ -1,49 +1,53 @@
-# ytascii
+# yt-ascii
 
-Play any YouTube video as **ASCII art** in your terminal, and keep the video together with
-a browser-ready **HTML/JS player** on your own computer. Small, open source, MIT licensed.
+Play any YouTube video as **ASCII art** in your terminal. Type `yt-ascii`, paste a link, and it plays.
+The video and a browser-ready **HTML/JS player** are also kept on your own computer.
+Small, open source, MIT licensed.
 
 ## Installation
 
-Requirements: Python 3.9+, `ffmpeg` (audio and merging video/audio streams) and
+Requirements: Python 3.9+, `ffmpeg` (sound and merging video/audio streams) and
 [`deno`](https://deno.com) (lets yt-dlp access all YouTube formats).
 
-```bash
-git clone https://github.com/Zenxi-art/ytascii.git && cd ytascii
-python -m venv .venv
-source .venv/bin/activate          # fish: source .venv/bin/activate.fish
-pip install -r requirements.txt
-```
-
-System packages on Arch Linux:
+Recommended: install it as a command with [`pipx`](https://pipx.pypa.io).
 
 ```bash
-yay -S ffmpeg deno
+yay -S python-pipx ffmpeg deno        # Arch Linux
+pipx ensurepath                        # then restart your terminal
+pipx install git+https://github.com/Zenxi-art/ytascii.git
 ```
 
-On Windows: `winget install ffmpeg DenoLand.Deno`, then activate the virtual environment with
-`.venv\Scripts\activate`. Windows Terminal is recommended.
+Update later with `pipx upgrade yt-ascii`. On Windows: `winget install ffmpeg DenoLand.Deno`
+and `pip install pipx`.
 
 ## Usage
 
-**Always quote the URL** (`&` has a special meaning in shells).
-
 ```bash
-python ytascii.py "https://www.youtube.com/watch?v=VIDEO_ID"              # grayscale ASCII
-python ytascii.py "https://youtu.be/VIDEO_ID" --color                     # truecolor half blocks
-python ytascii.py "https://youtu.be/VIDEO_ID" --color --audio             # with sound
-python ytascii.py "https://youtu.be/VIDEO_ID" --color --fit stretch       # fill the whole screen
-python ytascii.py "https://youtu.be/VIDEO_ID" --height 720 --color        # higher resolution
-python ytascii.py "https://youtu.be/VIDEO_ID" --export-only               # only build the HTML player
-python ytascii.py --list                                                  # show the local library
+yt-ascii "https://www.youtube.com/watch?v=VIDEO_ID"     # plays right away
+yt-ascii                                                 # prompts you to paste a link
 ```
 
-Press `Ctrl+C` to quit.
+Pasting at the prompt means you never have to worry about quoting links that contain `&`.
+When passing a link as an argument, **quote it**.
+
+### Keys
+
+| Key | Action |
+|---|---|
+| `q` | quit (also Esc / Ctrl-C) |
+| `m` | cycle render mode (pixels, ascii, mono) |
+| `+` `-` | brightness |
+| `s` | show / hide the status bar |
+
+Resizing the terminal re-fits the picture automatically.
+
+### Options
 
 | Option | Description |
 |---|---|
-| `--color` | Truecolor half-block (▀) mode |
-| `--audio` | Play audio with `ffplay` |
+| `--mode {pixels,ascii,mono}` | `pixels`: truecolor half blocks (default). `ascii`: coloured characters. `mono`: plain characters |
+| `--brightness N` | Initial brightness gain (default 1.0) |
+| `--no-audio` | Play without sound (sound is on by default when `ffplay` is installed) |
 | `--fit cover\|stretch\|contain` | `cover`: fill the screen, crop the overflow (default). `stretch`: distort to fill. `contain`: keep aspect ratio |
 | `--cols N` | Fix the width (default: terminal width) |
 | `--height N` | Maximum download resolution (default 360) |
@@ -69,19 +73,31 @@ Each video is saved to the following folder (override with `YTASCII_HOME`):
 
 You can open `index.html` directly in a browser, no server needed.
 
+## Run from source
+
+```bash
+git clone https://github.com/Zenxi-art/ytascii.git && cd ytascii
+python -m venv .venv
+source .venv/bin/activate          # fish: source .venv/bin/activate.fish
+pip install -e .
+yt-ascii "https://youtu.be/VIDEO_ID"
+```
+
 ## How it works
 
 1. `yt-dlp` downloads the video at low resolution (360p by default).
-2. OpenCV downsizes each frame and maps brightness to the `" .:-=+*#%@"` character ramp.
+2. OpenCV downsizes each frame and renders it as half blocks, coloured characters or plain
+   characters from the `" .:-=+*#%@"` brightness ramp.
 3. The video plays in real time in the terminal; frames are skipped if rendering falls behind.
 4. On first play, the first 10 minutes are exported at 12 FPS to the HTML/JS player.
 
 ## Troubleshooting
 
-- **"Requested format is not available":** upgrade with `pip install -U "yt-dlp[default]"`
-  and make sure `ffmpeg` and `deno` are installed.
-- **`externally-managed-environment` (Arch):** install into a virtual environment, not the
-  system Python (see the steps above).
+- **"Requested format is not available":** upgrade yt-dlp (`pipx upgrade yt-ascii` or
+  `pip install -U "yt-dlp[default]"`) and make sure `ffmpeg` and `deno` are installed.
+- **`externally-managed-environment` (Arch):** use `pipx` or a virtual environment, not the
+  system Python.
+- **No sound:** install `ffmpeg` (it provides `ffplay`).
 - **Broken or colorless output:** use a terminal with truecolor support (kitty, alacritty,
   foot, Windows Terminal).
 
