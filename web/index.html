@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{TITLE}} - ytascii</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; background: #0b0b0b; color: #d8d8d8; font-family: system-ui, sans-serif;
+         display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 16px; }
+  h1 { font-size: 1rem; font-weight: 500; margin: 0; }
+  #screen { margin: 0; font: 8px/8px ui-monospace, "DejaVu Sans Mono", monospace;
+            color: #e6e6e6; white-space: pre; letter-spacing: 0; }
+  video { width: min(100%, 640px); border-radius: 6px; }
+</style>
+</head>
+<body>
+  <h1>{{TITLE}}</h1>
+  <pre id="screen"></pre>
+  <video id="v" src="{{VIDEO}}" controls></video>
+  <script src="frames.js"></script>
+  <script src="player.js"></script>
+</body>
+</html>
