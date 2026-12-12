@@ -273,9 +273,12 @@ def status_bar(width: int, title: str, mode: str, gain: float, elapsed: float, d
         s = int(s)
         return f"{s // 60:02d}:{s % 60:02d}"
     t = clock(elapsed) + (f" / {clock(duration)}" if duration else "")
-    text = (f" {title[:40]} | {mode} | brightness {int(round(gain * 100))}% | {t} | "
+    tail = (f" | {mode} | brightness {int(round(gain * 100))}% | {t} | "
             f"q quit  m mode  +/- bright  s bar ")
-    return text[:width].ljust(width)
+    room = max(width - len(tail) - 1, 0)
+    if len(title) > room:
+        title = title[:max(room - 1, 0)] + "…" if room > 1 else ""
+    return (" " + title + tail)[:width].ljust(width)
 
 
 def play(path: Path, render_mode: str = "pixels", cols_opt=None, audio: bool = True,

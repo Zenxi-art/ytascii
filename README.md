@@ -1,8 +1,18 @@
 # yt-ascii
 
+[![CI](https://github.com/Zenxi-art/ytascii/actions/workflows/ci.yml/badge.svg)](https://github.com/Zenxi-art/ytascii/actions/workflows/ci.yml)
+[![PyPI](https://img.shields.io/pypi/v/yt-ascii)](https://pypi.org/project/yt-ascii/)
+[![Python](https://img.shields.io/pypi/pyversions/yt-ascii)](https://pypi.org/project/yt-ascii/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green)](https://github.com/Zenxi-art/ytascii/blob/main/LICENSE)
+
 Play any YouTube video as **ASCII art** in your terminal. Type `yt-ascii`, paste a link, and it plays.
 The video and a browser-ready **HTML/JS player** are also kept on your own computer.
 Small, open source, MIT licensed.
+
+![The three render modes: pixels, ascii and mono, with the status bar](https://raw.githubusercontent.com/Zenxi-art/ytascii/main/docs/demo.gif)
+
+*The three render modes (`pixels`, `ascii`, `mono`) and the status bar. This clip was rendered
+from a generated test animation by yt-ascii's own renderers.*
 
 ## Installation
 
@@ -14,6 +24,12 @@ Recommended: install it as a command with [`pipx`](https://pipx.pypa.io).
 ```bash
 yay -S python-pipx ffmpeg deno        # Arch Linux
 pipx ensurepath                        # then restart your terminal
+pipx install yt-ascii                  # from PyPI
+```
+
+Latest development version straight from GitHub:
+
+```bash
 pipx install git+https://github.com/Zenxi-art/ytascii.git
 ```
 
@@ -73,15 +89,18 @@ Each video is saved to the following folder (override with `YTASCII_HOME`):
 
 You can open `index.html` directly in a browser, no server needed.
 
-## Run from source
+## Development
 
 ```bash
 git clone https://github.com/Zenxi-art/ytascii.git && cd ytascii
 python -m venv .venv
 source .venv/bin/activate          # fish: source .venv/bin/activate.fish
-pip install -e .
+pip install -e ".[dev]"
+python -m pytest                   # run the tests
 yt-ascii "https://youtu.be/VIDEO_ID"
 ```
+
+See [CONTRIBUTING.md](https://github.com/Zenxi-art/ytascii/blob/main/CONTRIBUTING.md) for the release process.
 
 ## How it works
 
