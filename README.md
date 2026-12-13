@@ -5,8 +5,10 @@
 [![Python](https://img.shields.io/pypi/pyversions/yt-ascii)](https://pypi.org/project/yt-ascii/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](https://github.com/Zenxi-art/ytascii/blob/main/LICENSE)
 
-Play any YouTube video as **ASCII art** in your terminal. Type `yt-ascii`, paste a link, and it plays.
-The video and a browser-ready **HTML/JS player** are also kept on your own computer.
+Play any YouTube video as **ASCII art** in your terminal. Type `yt-ascii`, then paste a link or just
+type what you want to watch: results are numbered, pick one and it plays. Pause, seek, switch render
+modes and more with single keys. The video and a browser-ready **HTML/JS player** are also kept on
+your own computer.
 Small, open source, MIT licensed.
 
 ![The three render modes: pixels, ascii and mono, with the status bar](https://raw.githubusercontent.com/Zenxi-art/ytascii/main/docs/demo.gif)
@@ -39,9 +41,28 @@ and `pip install pipx`.
 ## Usage
 
 ```bash
-yt-ascii "https://www.youtube.com/watch?v=VIDEO_ID"     # plays right away
-yt-ascii                                                 # prompts you to paste a link
+yt-ascii                                                 # welcome screen and a prompt
+yt-ascii lofi study music                                # search, then pick a result
+yt-ascii "https://www.youtube.com/watch?v=VIDEO_ID"      # plays right away
 ```
+
+Running `yt-ascii` with no arguments shows a welcome screen and a prompt. Paste a link to play it, or
+type a search (example output, your results will differ):
+
+```
+Paste a YouTube link or type a search (Enter to quit): lofi study music
+Searching for: lofi study music
+
+  1.  2:00:01  lofi study music mix  ·  Example Channel
+  2.    58:12  chill beats to study to  ·  Another Channel
+  3.     3:24  lofi study music (loop)  ·  Third Channel
+
+Pick 1-3, type a new search, or press Enter to go back: 1
+```
+
+Type the number to play that result. Typing words instead starts a new search, and pressing Enter goes
+back. When the video ends (or you press `q`) you are returned to the prompt, so you can keep watching.
+`--results N` changes how many results are listed.
 
 Pasting at the prompt means you never have to worry about quoting links that contain `&`.
 When passing a link as an argument, **quote it**.
@@ -51,16 +72,20 @@ When passing a link as an argument, **quote it**.
 | Key | Action |
 |---|---|
 | `q` | quit (also Esc / Ctrl-C) |
+| `space` | pause / resume |
+| `←` `→` | seek back / forward 5 seconds |
 | `m` | cycle render mode (pixels, ascii, mono) |
 | `+` `-` | brightness |
 | `s` | show / hide the status bar |
 
-Resizing the terminal re-fits the picture automatically.
+Resizing the terminal re-fits the picture automatically. Holding an arrow key keeps seeking. Seeking
+and resuming restart the audio at the new position, so the sound may lag by a fraction of a second.
 
 ### Options
 
 | Option | Description |
 |---|---|
+| `--results N` | How many search results to list (default 5) |
 | `--mode {pixels,ascii,mono}` | `pixels`: truecolor half blocks (default). `ascii`: coloured characters. `mono`: plain characters |
 | `--brightness N` | Initial brightness gain (default 1.0) |
 | `--no-audio` | Play without sound (sound is on by default when `ffplay` is installed) |
@@ -105,10 +130,11 @@ See [CONTRIBUTING.md](https://github.com/Zenxi-art/ytascii/blob/main/CONTRIBUTIN
 ## How it works
 
 1. `yt-dlp` downloads the video at low resolution (360p by default).
-2. OpenCV downsizes each frame and renders it as half blocks, coloured characters or plain
+2. Searches use yt-dlp's `ytsearch`, so no API key is needed.
+3. OpenCV downsizes each frame and renders it as half blocks, coloured characters or plain
    characters from the `" .:-=+*#%@"` brightness ramp.
-3. The video plays in real time in the terminal; frames are skipped if rendering falls behind.
-4. On first play, the first 10 minutes are exported at 12 FPS to the HTML/JS player.
+4. The video plays in real time in the terminal; frames are skipped if rendering falls behind.
+5. On first play, the first 10 minutes are exported at 12 FPS to the HTML/JS player.
 
 ## Troubleshooting
 

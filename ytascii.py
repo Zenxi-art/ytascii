@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """yt-ascii - play any YouTube video as ASCII art in your terminal.
 
+Run `yt-ascii` with no arguments to get a prompt where you can paste a YouTube link or type
+what you want to watch. Search results are numbered; pick one and it plays.
+
 Every video you play is saved to a local library together with a browser player:
     ~/.local/share/ytascii/<video_id>/
         video.mp4      the original (low resolution) video
@@ -11,6 +14,8 @@ Every video you play is saved to a local library together with a browser player:
 
 Keys while playing:
     q / Esc / Ctrl-C   quit
+    space              pause / resume
+    left / right       seek back / forward 5 seconds
     m                  cycle render mode (pixels, ascii, mono)
     + / -              brightness
     s                  show / hide the status bar
@@ -34,7 +39,31 @@ from yt_dlp.utils import DownloadError
 
 RAMP = np.array(list(" .:-=+*#%@"))
 MODES = ["pixels", "ascii", "mono"]
+SEEK_SECONDS = 5.0
 DATA_DIR = Path(os.environ.get("YTASCII_HOME", Path.home() / ".local/share/ytascii"))
+
+BANNER = """\
+██╗    ██╗███████╗██╗      ██████╗ ██████╗ ███╗   ███╗███████╗
+██║    ██║██╔════╝██║     ██╔════╝██╔═══██╗████╗ ████║██╔════╝
+██║ █╗ ██║█████╗  ██║     ██║     ██║   ██║██╔████╔██║█████╗
+██║███╗██║██╔══╝  ██║     ██║     ██║   ██║██║╚██╔╝██║██╔══╝
+╚███╔███╔╝███████╗███████╗╚██████╗╚██████╔╝██║ ╚═╝ ██║███████╗
+ ╚══╝╚══╝ ╚══════╝╚══════╝ ╚═════╝ ╚═════╝ ╚═╝     ╚═╝╚══════╝
+
+████████╗ ██████╗
+╚══██╔══╝██╔═══██╗
+   ██║   ██║   ██║
+   ██║   ██║   ██║
+   ██║   ╚██████╔╝
+   ╚═╝    ╚═════╝
+
+██╗   ██╗████████╗       █████╗ ███████╗ ██████╗██╗██╗
+╚██╗ ██╔╝╚══██╔══╝      ██╔══██╗██╔════╝██╔════╝██║██║
+ ╚████╔╝    ██║   █████╗███████║███████╗██║     ██║██║
+  ╚██╔╝     ██║   ╚════╝██╔══██║╚════██║██║     ██║██║
+   ██║      ██║         ██║  ██║███████║╚██████╗██║██║
+   ╚═╝      ╚═╝         ╚═╝  ╚═╝╚══════╝ ╚═════╝╚═╝╚═╝
+"""
 
 PLAYER_JS = """(function () {
   var pre = document.getElementById("screen");
@@ -105,10 +134,13 @@ def friendly_error(err) -> str:
     if "requested format is not available" in low:
         return ("The requested format is not available. Try: "
                 "pip install -U \"yt-dlp[default]\" and make sure ffmpeg and deno are installed.")
-    if any(k in low for k in ("getaddrinfo", "urlopen error", "timed out", "unable to download webpage")):
+    if any(k in low for k in ("getaddrinfo", "urlopen error", "timed out", "unable to download webpage",
+                              "unable to download api page", "unable to connect",
+                              "name resolution", "connection reset", "network is unreachable")):
         return "Network error: cannot reach YouTube. Check your internet connection."
     last = raw.splitlines()[-1] if raw else "unknown error"
-    return "Download failed: " + re.sub(r"^ERROR:\s*", "", last)
+    last = re.sub(r"^ERROR:\s*", "", last.split("; please report this issue")[0]).strip()
+    return "Download failed: " + (last[:197] + "..." if len(last) > 200 else last)
 
 
 def fetch(url: str, max_height: int) -> Path:
@@ -149,6 +181,150 @@ def fetch(url: str, max_height: int) -> Path:
 
 def video_file(vdir: Path) -> Path:
     return next(p for p in vdir.glob("video.*") if p.suffix != ".part")
+
+
+def looks_like_url(text: str) -> bool:
+    t = text.strip().lower()
+    if not t or any(c.isspace() for c in t):
+        return False
+    return t.startswith(("http://", "https://", "www.")) or "youtube.com/" in t or "youtu.be/" in t
+
+
+def watch_url(video_id: str) -> str:
+    return f"https://www.youtube.com/watch?v={video_id}"
+
+
+def search_videos(query: str, count: int = 5):
+    """Searches YouTube and returns a list of {id, title, channel, duration, url} dicts."""
+    opts = {
+        "quiet": True,
+        "logger": _SilentLogger(),
+        "no_warnings": True,
+        "extract_flat": True,
+        "skip_download": True,
+    }
+    with YoutubeDL(opts) as ydl:
+        info = ydl.extract_info(f"ytsearch{count}:{query}", download=False)
+    results = []
+    for e in (info or {}).get("entries") or []:
+        if not e or not e.get("id"):
+            continue
+        results.append({
+            "id": e["id"],
+            "title": e.get("title") or e["id"],
+            "channel": e.get("channel") or e.get("uploader") or "",
+            "duration": e.get("duration"),
+            "url": watch_url(e["id"]),
+        })
+    return results
+
+
+def format_duration(seconds) -> str:
+    if not seconds:
+        return "--:--"
+    s = int(seconds)
+    h, rem = divmod(s, 3600)
+    m, sec = divmod(rem, 60)
+    return f"{h}:{m:02d}:{sec:02d}" if h else f"{m}:{sec:02d}"
+
+
+def print_results(results):
+    width = shutil.get_terminal_size((100, 30)).columns
+    print()
+    for i, r in enumerate(results, 1):
+        line = f"  {i}. {format_duration(r['duration']):>8}  {r['title']}"
+        if r["channel"]:
+            line += f"  ·  {r['channel']}"
+        print(line[:width - 1])
+    print()
+
+
+def resolve(text: str, count: int = 5, ask=input):
+    """Turns what the user typed into a video URL. Returns None if they went back."""
+    while True:
+        if looks_like_url(text):
+            return text
+        print(f"Searching for: {text}")
+        results = search_videos(text, count)
+        if not results:
+            print("No results. Try different words.")
+            return None
+        print_results(results)
+        while True:
+            pick = ask(f"Pick 1-{len(results)}, type a new search, or press Enter to go back: ")
+            pick = pick.strip().strip("'\"")
+            if not pick:
+                return None
+            if pick.isdigit():
+                n = int(pick)
+                if 1 <= n <= len(results):
+                    return results[n - 1]["url"]
+                print(f"There is no number {n} in the list.")
+                continue
+            text = pick
+            break
+
+
+def print_banner():
+    term = shutil.get_terminal_size((100, 30))
+    lines = BANNER.splitlines()
+    width = max(len(line) for line in lines)
+    color = sys.stdout.isatty() and "NO_COLOR" not in os.environ
+    if term.columns >= width and term.lines >= len(lines) + 8:
+        for i, line in enumerate(lines):
+            if color and line.strip():
+                k = i / max(len(lines) - 1, 1)
+                r, g, b = int(80 + 140 * k), int(200 - 110 * k), 255
+                print(f"\x1b[38;2;{r};{g};{b}m{line}\x1b[0m")
+            else:
+                print(line)
+    else:
+        print("yt-ascii")
+    print()
+    print("Play any YouTube video as ASCII art in your terminal.")
+    print("While playing: space pause   ←/→ seek 5s   m mode   +/- brightness   s status bar   q quit")
+
+
+def play_url(url: str, a) -> None:
+    """Downloads (if needed) and plays one video. Raises DownloadError on failure."""
+    vdir = fetch(url, a.height)
+    if not a.no_html and not (vdir / "index.html").exists():
+        print("Preparing HTML/JS player...", file=sys.stderr)
+        export_html(vdir)
+    if a.export_only:
+        print(vdir / "index.html")
+        return
+    meta = json.loads((vdir / "meta.json").read_text(encoding="utf-8"))
+    play(video_file(vdir), a.mode, a.cols, not a.no_audio, a.fit, a.brightness,
+         meta.get("title") or meta["id"], meta.get("duration"))
+    print(f"Local copy: {vdir}")
+
+
+def run_session(a, ask=input) -> None:
+    """Interactive mode: banner, then a prompt that takes a link or a search, over and over."""
+    try:
+        import readline  # noqa: F401  (line editing for input())
+    except ImportError:
+        pass
+    print_banner()
+    while True:
+        print()
+        try:
+            text = ask("Paste a YouTube link or type a search (Enter to quit): ")
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return
+        text = text.strip().strip("'\"")
+        if not text:
+            return
+        try:
+            url = resolve(text, a.results, ask)
+            if url:
+                play_url(url, a)
+        except DownloadError as e:
+            print(f"Error: {friendly_error(e)}")
+        except (EOFError, KeyboardInterrupt):
+            print()
 
 
 def mono_lines(frame, cols: int, rows: int):
@@ -222,8 +398,36 @@ def crop_to(frame, aspect: float):
     return frame[y:y + nh]
 
 
+ARROWS = {"A": "UP", "B": "DOWN", "C": "RIGHT", "D": "LEFT"}
+WINDOWS_ARROWS = {"H": "UP", "P": "DOWN", "M": "RIGHT", "K": "LEFT"}
+
+
+def parse_keys(data: bytes):
+    """Turns raw terminal input into key names: characters, 'LEFT', 'RIGHT', 'UP', 'DOWN'."""
+    keys, i, n = [], 0, len(data)
+    while i < n:
+        b = data[i]
+        if b == 0x1b:
+            if i + 1 < n and data[i + 1] in b"[O":
+                j = i + 2
+                while j < n and not 0x40 <= data[j] <= 0x7e:
+                    j += 1
+                if j >= n:
+                    break
+                name = ARROWS.get(chr(data[j]))
+                if name:
+                    keys.append(name)
+                i = j + 1
+                continue
+            keys.append("\x1b")
+        elif b < 0x80:
+            keys.append(chr(b))
+        i += 1
+    return keys
+
+
 class Keys:
-    """Non-blocking single-key input (Unix and Windows). Does nothing if stdin is not a terminal."""
+    """Non-blocking key input (Unix and Windows). Does nothing if stdin is not a terminal."""
 
     def __init__(self):
         self.active = sys.stdin.isatty()
@@ -241,6 +445,7 @@ class Keys:
     def __exit__(self, *exc):
         if self.old is not None:
             import termios
+            termios.tcflush(self.fd, termios.TCIFLUSH)
             termios.tcsetattr(self.fd, termios.TCSADRAIN, self.old)
 
     def poll(self):
@@ -252,7 +457,9 @@ class Keys:
             while msvcrt.kbhit():
                 ch = msvcrt.getwch()
                 if ch in ("\x00", "\xe0"):
-                    msvcrt.getwch()
+                    name = WINDOWS_ARROWS.get(msvcrt.getwch())
+                    if name:
+                        keys.append(name)
                     continue
                 keys.append(ch)
             return keys
@@ -261,20 +468,83 @@ class Keys:
             data = os.read(self.fd, 64)
             if not data:
                 break
-            if data == b"\x1b":
-                keys.append("\x1b")
-            elif not data.startswith(b"\x1b"):
-                keys.extend(data.decode("utf-8", "ignore"))
+            keys.extend(parse_keys(data))
         return keys
 
 
-def status_bar(width: int, title: str, mode: str, gain: float, elapsed: float, duration):
+class Clock:
+    """Media clock that can be paused and moved."""
+
+    def __init__(self):
+        self.base = 0.0
+        self.wall = time.perf_counter()
+        self.paused = False
+
+    def now(self) -> float:
+        if self.paused:
+            return self.base
+        return self.base + time.perf_counter() - self.wall
+
+    def pause(self):
+        if not self.paused:
+            self.base = self.now()
+            self.paused = True
+
+    def resume(self):
+        if self.paused:
+            self.wall = time.perf_counter()
+            self.paused = False
+
+    def seek(self, t: float):
+        self.base = t
+        self.wall = time.perf_counter()
+
+
+class Audio:
+    """Plays the audio with ffplay. ffplay cannot seek while running, so it is restarted at a position."""
+
+    def __init__(self, path: Path, enabled: bool):
+        self.path = path
+        self.exe = shutil.which("ffplay") if enabled else None
+        self.proc = None
+
+    def start(self, at: float = 0.0):
+        self.stop()
+        if self.exe:
+            self.proc = subprocess.Popen(
+                [self.exe, "-nodisp", "-autoexit", "-loglevel", "quiet",
+                 "-ss", f"{max(at, 0.0):.2f}", str(self.path)],
+                stdin=subprocess.DEVNULL,
+            )
+
+    def stop(self):
+        if self.proc:
+            self.proc.terminate()
+            try:
+                self.proc.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+            self.proc = None
+
+
+HINTS_FULL = "q quit  space pause  ←→ seek  m mode  +/- bright  s bar"
+HINTS_SHORT = "q  space  ←→  m  +/-  s"
+MIN_TITLE = 14
+
+
+def status_bar(width: int, title: str, mode: str, gain: float, elapsed: float, duration,
+               paused: bool = False):
     def clock(s):
         s = int(s)
         return f"{s // 60:02d}:{s % 60:02d}"
     t = clock(elapsed) + (f" / {clock(duration)}" if duration else "")
-    tail = (f" | {mode} | brightness {int(round(gain * 100))}% | {t} | "
-            f"q quit  m mode  +/- bright  s bar ")
+    if paused:
+        t = "paused " + t
+    head = f" | {mode} | bright {int(round(gain * 100))}% | {t} | "
+    for hints in (HINTS_FULL, HINTS_SHORT):
+        tail = head + hints + " "
+        if width - len(tail) - 1 >= MIN_TITLE:
+            break
     room = max(width - len(tail) - 1, 0)
     if len(title) > room:
         title = title[:max(room - 1, 0)] + "…" if room > 1 else ""
@@ -286,29 +556,44 @@ def play(path: Path, render_mode: str = "pixels", cols_opt=None, audio: bool = T
          show_bar: bool = False):
     cap = cv2.VideoCapture(str(path))
     fps = cap.get(cv2.CAP_PROP_FPS) or 24.0
+    total = cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0
     w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
     h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-    last_state = None
+    if not duration and total > 0:
+        duration = total / fps
 
-    proc = None
-    if audio and shutil.which("ffplay"):
-        proc = subprocess.Popen(
-            ["ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet", str(path)],
-            stdin=subprocess.DEVNULL,
-        )
-    elif audio:
+    snd = Audio(path, audio)
+    if audio and not snd.exe:
         print("ffplay not found, playing without sound.", file=sys.stderr)
+
+    clock = Clock()
+    frame = None
+    pos = -1
+    need_read = False
+    redraw = False
+    last_state = None
 
     sys.stdout.write("\x1b[?1049h\x1b[?25l\x1b[2J")
     try:
         with Keys() as keys:
-            start = time.perf_counter()
-            pos = -1
+            snd.start(0.0)
+            clock = Clock()
             while True:
+                seek_to = None
                 for k in keys.poll():
                     if k in ("q", "Q", "\x1b", "\x03"):
                         return
-                    if k in ("m", "M"):
+                    if k == " ":
+                        if clock.paused:
+                            clock.resume()
+                            snd.start(clock.now())
+                        else:
+                            clock.pause()
+                            snd.stop()
+                    elif k in ("LEFT", "RIGHT"):
+                        cur = clock.now() if seek_to is None else seek_to
+                        seek_to = cur + (SEEK_SECONDS if k == "RIGHT" else -SEEK_SECONDS)
+                    elif k in ("m", "M"):
                         render_mode = MODES[(MODES.index(render_mode) + 1) % len(MODES)]
                     elif k in ("+", "="):
                         gain = min(gain * 1.1, 3.0)
@@ -316,41 +601,71 @@ def play(path: Path, render_mode: str = "pixels", cols_opt=None, audio: bool = T
                         gain = max(gain / 1.1, 0.3)
                     elif k in ("s", "S"):
                         show_bar = not show_bar
-                target = int((time.perf_counter() - start) * fps)
-                if target <= pos:
-                    time.sleep(max(0.0, min(0.02, (pos + 1) / fps - (time.perf_counter() - start))))
-                    continue
-                while pos + 1 < target:
-                    if not cap.grab():
-                        return
-                    pos += 1
-                ok, frame = cap.read()
-                if not ok:
-                    return
-                pos += 1
+                    redraw = True
+
+                if seek_to is not None:
+                    top = max(duration - 1.0 / fps, 0.0) if duration else float("inf")
+                    t = min(max(seek_to, 0.0), top)
+                    idx = int(t * fps)
+                    cap.set(cv2.CAP_PROP_POS_FRAMES, idx)
+                    pos = idx - 1
+                    clock.seek(t)
+                    if not clock.paused:
+                        snd.start(t)
+                    need_read = clock.paused
+
                 term = shutil.get_terminal_size((100, 30))
                 cols, rows = fit(w, h, cols_opt, fit_mode, 1 if show_bar else 0)
                 state = (cols, rows, show_bar, term.columns, term.lines)
-                clear = "\x1b[2J" if state != last_state else ""
-                last_state = state
-                if gain != 1.0:
-                    frame = cv2.convertScaleAbs(frame, alpha=gain)
+
+                if clock.paused:
+                    if need_read or frame is None:
+                        ok, f = cap.read()
+                        if ok:
+                            frame = f
+                            pos += 1
+                        need_read = False
+                    elif not redraw and state == last_state:
+                        time.sleep(0.03)
+                        continue
+                    if frame is None:
+                        time.sleep(0.03)
+                        continue
+                else:
+                    target = int(clock.now() * fps)
+                    if target <= pos:
+                        time.sleep(max(0.0, min(0.02, (pos + 1) / fps - clock.now())))
+                        continue
+                    while pos + 1 < target:
+                        if not cap.grab():
+                            return
+                        pos += 1
+                    ok, frame = cap.read()
+                    if not ok:
+                        return
+                    pos += 1
+
+                img = cv2.convertScaleAbs(frame, alpha=gain) if gain != 1.0 else frame
                 if fit_mode == "cover":
-                    frame = crop_to(frame, cols / (rows * 2))
-                out = "\x1b[H" + clear + "\n".join(RENDERERS[render_mode](frame, cols, rows))
+                    img = crop_to(img, cols / (rows * 2))
+                clear = "\x1b[2J" if state != last_state else ""
+                out = "\x1b[H" + clear + "\n".join(RENDERERS[render_mode](img, cols, rows))
                 if show_bar:
-                    bar = status_bar(term.columns, title, render_mode, gain, pos / fps, duration)
+                    shown = min(clock.now(), duration) if duration else clock.now()
+                    bar = status_bar(term.columns, title, render_mode, gain, shown, duration,
+                                     clock.paused)
                     out += f"\x1b[{term.lines};1H\x1b[7m{bar}\x1b[0m"
                 sys.stdout.write(out)
                 sys.stdout.flush()
+                last_state = state
+                redraw = False
     except KeyboardInterrupt:
         pass
     finally:
         sys.stdout.write("\x1b[0m\x1b[?25h\x1b[?1049l")
         sys.stdout.flush()
         cap.release()
-        if proc:
-            proc.terminate()
+        snd.stop()
 
 
 def export_html(vdir: Path, cols: int = 100, fps_out: float = 12.0, max_seconds: int = 600):
@@ -397,9 +712,14 @@ def list_library():
 def main():
     ap = argparse.ArgumentParser(
         prog="yt-ascii",
-        description="Play any YouTube video as ASCII art in your terminal. "
-                    "Keys: q quit, m render mode, +/- brightness, s status bar.")
-    ap.add_argument("url", nargs="?", help="YouTube URL (omit it to paste one at a prompt)")
+        description="Play any YouTube video as ASCII art in your terminal. Run it with no "
+                    "arguments for a prompt that takes a link or a search. "
+                    "Keys: space pause, left/right seek, m render mode, +/- brightness, "
+                    "s status bar, q quit.")
+    ap.add_argument("query", nargs="*", metavar="url_or_search",
+                    help="a YouTube link, or words to search for (omit it to get a prompt)")
+    ap.add_argument("--results", type=int, default=5, metavar="N",
+                    help="how many search results to list (default 5)")
     ap.add_argument("--mode", choices=MODES, default="pixels",
                     help="pixels: truecolor half blocks (default), ascii: coloured characters, "
                          "mono: plain characters")
@@ -420,31 +740,28 @@ def main():
 
     if a.list:
         return list_library()
-    if not a.url and sys.stdin.isatty():
-        try:
-            a.url = input("Paste a YouTube link: ").strip().strip("'\"")
-        except (EOFError, KeyboardInterrupt):
-            print()
-            return
-    if not a.url:
-        ap.error("please provide a YouTube URL")
 
+    text = " ".join(a.query).strip().strip("'\"")
     try:
-        vdir = fetch(a.url, a.height)
+        if not text:
+            if sys.stdin.isatty():
+                return run_session(a)
+            ap.error("please provide a YouTube URL or search words")
+        if looks_like_url(text):
+            url = text
+        else:
+            if not sys.stdin.isatty():
+                sys.exit("Error: searching needs an interactive terminal. Pass a YouTube link instead.")
+            url = resolve(text, a.results)
+            if not url:
+                return
+        play_url(url, a)
     except DownloadError as e:
         if a.debug:
             raise
         sys.exit(f"Error: {friendly_error(e)}")
-    if not a.no_html and not (vdir / "index.html").exists():
-        print("Preparing HTML/JS player...", file=sys.stderr)
-        export_html(vdir)
-    if a.export_only:
-        print(vdir / "index.html")
-        return
-    meta = json.loads((vdir / "meta.json").read_text(encoding="utf-8"))
-    play(video_file(vdir), a.mode, a.cols, not a.no_audio, a.fit, a.brightness,
-         meta.get("title") or meta["id"], meta.get("duration"))
-    print(f"Local copy: {vdir}")
+    except (EOFError, KeyboardInterrupt):
+        print()
 
 
 if __name__ == "__main__":

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "yt-ascii"
-version = "0.2.1"
+version = "0.3.0"
 description = "Play any YouTube video as ASCII art in your terminal and keep an HTML/JS player locally"
 readme = "README.md"
 requires-python = ">=3.9"
